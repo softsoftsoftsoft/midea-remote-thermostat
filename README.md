@@ -40,6 +40,7 @@
 - **失效安全** —— 温度计离线、数据过期、空调离线，一律不动作
 - **LuCI 界面** —— 状态卡片、历史曲线、参数调整，改完 60 秒内生效，不用重启服务
 - **历史落盘** —— 按天写 JSONL，默认保留 30 天，可回看任意区间
+- **专业图表** —— 用 [uPlot](https://github.com/leeoniya/uPlot) 渲染，悬停出数、拖动缩放
 
 ## 环境要求
 
@@ -148,7 +149,8 @@ sleep 60 && cat /tmp/climate_status.json
   - 绿色虚线：目标温度（阶梯线，能看出什么时候改过）
   - 灰色遮罩：关机时段，遮罩在最上层，里面的曲线会一起变淡
   - 绿色/红色竖线：开机/关机，时刻直接标在 X 轴上
-  - 鼠标悬停显示该时刻的室温、回风、设定、目标和运行状态
+  - 鼠标移到图上会出十字准星，图例实时显示该时刻的室温、回风、目标、设定
+  - 在图上横向拖动可放大时间轴，双击恢复
 - **设置**：启用、暂停、目标温度、死区、最小间隔、设定温度上下限、自适应步长
 
 保存后约 60 秒生效——守护进程每轮检查 `config.json` 的修改时间，
@@ -242,7 +244,7 @@ sleep 60 && cat /tmp/climate_status.json
 ├── init.d/climate            procd 服务
 ├── scripts/target.sh         命令行改目标温度
 ├── ewelink_lite/             eWeLink 云客户端（vendored，见 NOTICE.md）
-├── luci/                     LuCI 页面：菜单、ACL、视图
+├── luci/                     LuCI 页面：菜单、ACL、视图、图表库
 ├── tools/
 │   ├── get_token.py          从美的云取本地控制 token
 │   ├── probe_ac.py           只读探测空调状态
@@ -282,6 +284,7 @@ sleep 60 && cat /tmp/climate_status.json
 - [midea-lan](https://github.com/wuwentao/midea-lan) —— 美的局域网协议实现，本项目的地基
 - [midea_ac_lan](https://github.com/wuwentao/midea_ac_lan) —— Home Assistant 集成，取 token 的思路来源
 - [SonoffLAN](https://github.com/AlexxIT/SonoffLAN) —— `ewelink_lite/` 来自这里（MIT，见 [NOTICE](ewelink_lite/NOTICE.md)）
+- [uPlot](https://github.com/leeoniya/uPlot) —— 时序图表库（MIT），vendored 在 `luci/www/luci-static/resources/climate/`
 
 ## License
 

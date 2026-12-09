@@ -8,19 +8,22 @@ var STATUS_PATH = '/tmp/climate_status.json';
 var CONFIG_PATH = '/opt/climate/config.json';
 var LOG_DIR = '/opt/climate/logs/';
 
+var UPLOT_JS = 'climate/uplot.js';
+var UPLOT_CSS = 'climate/uplot.css';
+
 var COLOR_HOT = '#d43f3a';
 var COLOR_COLD = '#3d7dbf';
 var COLOR_WARN = '#d98324';
 var COLOR_TEMP = '#e07800';
+var COLOR_INDOOR = '#8a63d2';
 var COLOR_SET = '#3d7dbf';
 var COLOR_TARGET = '#2f9e44';
-var COLOR_INDOOR = '#8a63d2';
 var COLOR_ON = '#2f9e44';
 var COLOR_OFF = '#d43f3a';
 
 var SAFE_INTERVAL = 300;
 var HOUR = 3600 * 1000;
-var VIEW_W = 960, VIEW_H = 250, PAD_L = 46, PAD_R = 14, PAD_T = 12, PAD_B = 34;
+var CHART_H = 320;
 
 function readJson(path) {
 	return L.resolveDefault(fs.read(path), '').then(function(s) {
@@ -101,10 +104,6 @@ function loadSeries(start, end) {
 			});
 		});
 		pts.sort(function(a, b) { return a.ms - b.ms; });
-
-		var step = Math.ceil(pts.length / 700);
-		if (step > 1)
-			pts = pts.filter(function(_, i) { return i % step === 0 || i === pts.length - 1; });
 		return pts;
 	});
 }
@@ -127,7 +126,7 @@ function powerMarks(points) {
 		if (p.p === null)
 			return;
 		if (prev !== null && p.p !== prev)
-			marks.push({ ms: (points[i - 1].ms + p.ms) / 2, on: p.p, ts: p.ts });
+			marks.push({ ms: (points[i - 1].ms + p.ms) / 2, on: p.p });
 		prev = p.p;
 	});
 
@@ -154,186 +153,68 @@ function tickLabel(ms, span) {
 	return (d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + clock(d);
 }
 
-/* LuCI's E() builds HTML elements, and an <svg> created that way stays an
-   HTMLUnknownElement -- nothing inside it ever paints. So the chart is built as
-   a string and handed to innerHTML, which makes the browser parse it in the SVG
-   namespace. */
-function chartHtml(points, span) {
-	if (!points || points.length < 2)
-		return '<p style="color:#888;margin:8px 0">' + _('这个区间内没有足够的数据。') + '</p>';
+/* uPlot is loaded on demand; the vendored build is an IIFE that sets window.uPlot. */
+var uplotPromise = null;
+function loadUplot() {
+	if (window.uPlot)
+		return Promise.resolve();
+	if (uplotPromise)
+		return uplotPromise;
 
-	var start = span.start, end = span.end;
-	var width = Math.max(1, end - start);
-	var gapMs = Math.max(10 * 60 * 1000, medianGap(points) * 3);
+	uplotPromise = new Promise(function(resolve, reject) {
+		var link = document.createElement('link');
+		link.rel = 'stylesheet';
+		link.href = L.resource(UPLOT_CSS);
+		document.head.appendChild(link);
 
-	function x(ms) { return PAD_L + (VIEW_W - PAD_L - PAD_R) * (ms - start) / width; }
-
-	var pm = powerMarks(points);
-	var temps = points.map(function(p) { return p.t; });
-	var known = temps.slice();
-	points.forEach(function(p) {
-		if (typeof p.tgt === 'number')
-			known.push(p.tgt);
-		if (typeof p.ind === 'number')
-			known.push(p.ind);
-		if (p.p === true && typeof p.sp === 'number')
-			known.push(p.sp);
+		var script = document.createElement('script');
+		script.src = L.resource(UPLOT_JS);
+		script.onload = function() { resolve(); };
+		script.onerror = function() { reject(new Error('uPlot 加载失败')); };
+		document.head.appendChild(script);
 	});
-
-	/* Integer ticks only: a thermostat axis reading 29.9 looks like a measurement,
-	   not a scale. Pick a whole-degree step that keeps roughly 4-10 lines. */
-	var dataMin = Math.min.apply(null, known);
-	var dataMax = Math.max.apply(null, known);
-	var tickLo = Math.floor(dataMin);
-	var tickHi = Math.ceil(dataMax);
-	if (tickHi - tickLo < 2) { tickLo -= 1; tickHi += 1; }
-	var tickStep = (tickHi - tickLo) <= 9 ? 1 : ((tickHi - tickLo) <= 20 ? 2 : 5);
-	tickLo = Math.floor(tickLo / tickStep) * tickStep;
-	if ((tickHi - tickLo) % tickStep)
-		tickHi = tickLo + Math.ceil((tickHi - tickLo) / tickStep) * tickStep;
-	/* keep the curve off the frame when a sample sits exactly on a tick */
-	if (dataMax >= tickHi) tickHi += tickStep;
-	if (dataMin <= tickLo) tickLo -= tickStep;
-
-	var lo = tickLo;
-	var hi = tickHi;
-
-	function y(v) {
-		return PAD_T + (VIEW_H - PAD_T - PAD_B) * (1 - (v - lo) / (hi - lo));
-	}
-
-	var out = [];
-	out.push('<svg viewBox="0 0 ' + VIEW_W + ' ' + VIEW_H + '" ' +
-		'style="width:100%;height:auto;display:block" ' +
-		'xmlns="http://www.w3.org/2000/svg" font-family="sans-serif">');
-
-	for (var gv = tickLo; gv <= tickHi + 1e-9; gv += tickStep) {
-		var gy = y(gv).toFixed(1);
-		out.push('<line x1="' + PAD_L + '" y1="' + gy + '" x2="' + (VIEW_W - PAD_R) +
-			'" y2="' + gy + '" stroke="#f0f0f0" stroke-width="1"/>');
-		out.push('<text x="' + (PAD_L - 8) + '" y="' + (Number(gy) + 4).toFixed(1) +
-			'" text-anchor="end" font-size="10" fill="#9a9a9a">' + gv + '</text>');
-	}
-
-
-
-	function polyline(getter, stroke, lineWidth, dash) {
-		var d = '', started = false, lastMs = null;
-		for (var i = 0; i < points.length; i++) {
-			var v = getter(points[i]);
-			if (v === null || v === undefined) { started = false; continue; }
-			if (lastMs !== null && points[i].ms - lastMs > gapMs)
-				started = false;
-			d += (started ? 'L' : 'M') + x(points[i].ms).toFixed(1) + ',' + y(v).toFixed(1) + ' ';
-			started = true;
-			lastMs = points[i].ms;
-		}
-		if (d)
-			out.push('<path d="' + d + '" fill="none" stroke="' + stroke +
-				'" stroke-width="' + lineWidth + '"' + (dash ? ' stroke-dasharray="' + dash + '"' : '') +
-				' stroke-linejoin="round" stroke-linecap="round"/>');
-	}
-
-	polyline(function(p) { return (typeof p.tgt === 'number') ? p.tgt : null; },
-		COLOR_TARGET, 1, '6 5');
-	polyline(function(p) { return (p.p === true && typeof p.sp === 'number') ? p.sp : null; },
-		COLOR_SET, 1.2, '4 3');
-	polyline(function(p) { return (typeof p.ind === 'number') ? p.ind : null; },
-		COLOR_INDOOR, 1.6, null);
-	polyline(function(p) { return p.t; }, COLOR_TEMP, 2, null);
-
-	/* A veil over the shut-down stretches, painted on top so the curves inside
-	   them fade too. It spans exactly from switch-off mark to switch-on mark. */
-	pm.bands.forEach(function(b) {
-		var x0 = x(b[0]), x1 = x(b[1]);
-		out.push('<rect x="' + x0.toFixed(1) + '" y="' + PAD_T +
-			'" width="' + Math.max(1, x1 - x0).toFixed(1) +
-			'" height="' + (VIEW_H - PAD_T - PAD_B) + '" fill="#bdbdbd" fill-opacity="0.7"/>');
-	});
-
-	/* only these lines are deliberately heavy */
-	pm.marks.forEach(function(m) {
-		var px = x(m.ms).toFixed(1);
-		out.push('<line x1="' + px + '" y1="' + PAD_T + '" x2="' + px +
-			'" y2="' + (VIEW_H - PAD_B) + '" stroke="' + (m.on ? COLOR_ON : COLOR_OFF) +
-			'" stroke-width="3.5" stroke-linecap="round"/>');
-	});
-
-	/* A single axis row: the on/off times are part of the scale, drawn in their
-	   own colour, and a plain tick is dropped when it would collide with one. */
-	/* Every on/off time is an event and always gets a label; only the plain
-	   ticks are allowed to step aside. If two events land very close together
-	   the later label is nudged up half a line rather than dropped. */
-	var kept = pm.marks.map(function(m) {
-		return { px: x(m.ms), text: tickLabel(m.ms, width), mark: true,
-			color: m.on ? COLOR_ON : COLOR_OFF, weight: 600 };
-	});
-	for (var k2 = 0; k2 <= 4; k2++) {
-		var tickMs = start + width * k2 / 4;
-		var tpx = x(tickMs);
-		if (kept.some(function(k) { return Math.abs(k.px - tpx) < 42; }))
-			continue;
-		kept.push({ px: tpx, text: tickLabel(tickMs, width), mark: false,
-			color: '#9a9a9a', weight: 400 });
-	}
-	kept.sort(function(a, b) { return a.px - b.px; });
-	var prevMarkPx = -9999;
-	kept.forEach(function(l) {
-		var dy = 0;
-		if (l.mark && Math.abs(l.px - prevMarkPx) < 36)
-			dy = -13;
-		if (l.mark)
-			prevMarkPx = l.px;
-		/* keep the first/last label inside the viewBox instead of clipping it */
-		var ax = l.px, anchor = 'middle';
-		if (ax < PAD_L + 20) { ax = PAD_L; anchor = 'start'; }
-		if (ax > VIEW_W - PAD_R - 20) { ax = VIEW_W - PAD_R; anchor = 'end'; }
-		out.push('<text x="' + ax.toFixed(1) + '" y="' + (VIEW_H - 8 + dy) +
-			'" text-anchor="' + anchor + '" font-size="11" font-weight="' + l.weight +
-			'" fill="' + l.color + '">' + l.text + '</text>');
-	});
-
-	var last = points[points.length - 1];
-	out.push('<circle cx="' + x(last.ms).toFixed(1) + '" cy="' + y(last.t).toFixed(1) +
-		'" r="3" fill="' + COLOR_TEMP + '" stroke="#fff" stroke-width="1"/>');
-
-	out.push('</svg>');
-	return out.join('');
+	return uplotPromise;
 }
 
-function legend() {
-	function line(style, text) {
-		return E('span', { style: 'margin-right:16px;white-space:nowrap;font-size:13px;color:#555' }, [
-			E('span', { style: 'display:inline-block;width:20px;height:0;vertical-align:middle;' + style }),
-			' ' + text
-		]);
+/* uPlot wants column arrays aligned to a strictly increasing x; a long gap gets
+   an empty column entry so spanGaps:false breaks the line there. */
+function buildData(points, span) {
+	var gapMs = Math.max(10 * 60 * 1000, medianGap(points) * 3);
+	var xs = [], temp = [], indoor = [], target = [], sp = [];
+	var prev = null;
+
+	points.forEach(function(p) {
+		if (prev !== null && p.ms - prev > gapMs) {
+			xs.push((prev + p.ms) / 2000);
+			temp.push(null); indoor.push(null); target.push(null); sp.push(null);
+		}
+		xs.push(p.ms / 1000);
+		temp.push(p.t);
+		indoor.push(typeof p.ind === 'number' ? p.ind : null);
+		target.push(typeof p.tgt === 'number' ? p.tgt : null);
+		sp.push((p.p === true && typeof p.sp === 'number') ? p.sp : null);
+		prev = p.ms;
+	});
+
+	/* uPlot derives the x extent from the data, so the requested window is
+	   framed with two empty points. A fixed range option would instead make the
+	   scale constant and swallow setScale() from the drag handler. */
+	function pad(x, series) {
+		if (x < xs[0]) {
+			xs.unshift(x);
+			series.forEach(function(c) { c.unshift(null); });
+		}
 	}
-	function bar(color, text) {
-		return E('span', { style: 'margin-right:16px;white-space:nowrap;font-size:13px;color:#555' }, [
-			E('span', {
-				style: 'display:inline-block;width:4px;height:12px;vertical-align:middle;background:' + color
-			}),
-			' ' + text
-		]);
+	if (xs.length) {
+		if (span.start / 1000 < xs[0] - 1)
+			pad(span.start / 1000, [temp, indoor, target, sp]);
+		if (span.end / 1000 > xs[xs.length - 1] + 1) {
+			xs.push(span.end / 1000);
+			[temp, indoor, target, sp].forEach(function(c) { c.push(null); });
+		}
 	}
-	function block(bg, text) {
-		return E('span', { style: 'margin-right:16px;white-space:nowrap;font-size:13px;color:#555' }, [
-			E('span', {
-				style: 'display:inline-block;width:14px;height:12px;vertical-align:middle;' +
-					'background:' + bg + ';border:1px solid #dcdcdc'
-			}),
-			' ' + text
-		]);
-	}
-	return E('div', { style: 'margin:2px 0 8px;line-height:1.9' }, [
-		line('border-top:2px solid ' + COLOR_TEMP, _('远端室温')),
-		line('border-top:2px solid ' + COLOR_INDOOR, _('空调回风温度')),
-		line('border-top:1px dashed ' + COLOR_SET, _('空调设定温度')),
-		line('border-top:1px dashed ' + COLOR_TARGET, _('目标温度')),
-		bar(COLOR_ON, _('开机')),
-		bar(COLOR_OFF, _('关机')),
-		block('#dddddd', _('关机时段'))
-	]);
+
+	return { data: [xs, temp, indoor, target, sp], gapMs: gapMs };
 }
 
 function tile(label, id) {
@@ -368,106 +249,258 @@ return view.extend({
 
 		var now = Date.now();
 		var range = { start: now - 24 * HOUR, end: now };
-		var live = true;          /* preset windows follow the clock */
+		var live = true;
 		var duration = 24 * HOUR;
-		var lastSvg = '';
-		var current = { points: [], span: { start: 0, end: 1 } };
+		var points = [];
+		var plot = null;
+		var chartReady = false;
 
-		var chartBox = E('div', {
-			id: 'climate-chart',
-			style: 'position:relative;user-select:none'
-		}, [ E('p', { style: 'color:#888;margin:8px 0' }, [ _('加载中…') ]) ]);
-
-
-		var tip = E('div', {
-			style: 'position:absolute;pointer-events:none;display:none;z-index:10;' +
-				'background:rgba(30,30,30,0.88);color:#fff;font-size:12px;line-height:1.55;' +
-				'padding:6px 9px;border-radius:5px;white-space:nowrap;' +
-				'box-shadow:0 2px 8px rgba(0,0,0,0.25)'
-		}, ['']);
-		chartBox.appendChild(tip);
-
-		var cursorLine = E('div', {
-			style: 'position:absolute;display:none;top:0;bottom:0;width:1px;' +
-				'background:rgba(80,80,80,0.35);pointer-events:none;z-index:9'
-		}, ['']);
-		chartBox.appendChild(cursorLine);
-
-		function nearest(ms) {
-			var pts = current.points;
-			if (!pts.length)
-				return null;
-			var lo = 0, hi = pts.length - 1;
-			while (hi - lo > 1) {
-				var mid = (lo + hi) >> 1;
-				if (pts[mid].ms < ms) lo = mid; else hi = mid;
-			}
-			return (Math.abs(pts[lo].ms - ms) <= Math.abs(pts[hi].ms - ms)) ? pts[lo] : pts[hi];
-		}
-
-		chartBox.addEventListener('mousemove', function(ev) {
-			var rect = chartBox.getBoundingClientRect();
-			if (!rect.width || !current.points.length)
-				return;
-			var px = ev.clientX - rect.left;
-			var vb = px * VIEW_W / rect.width;
-			var plotW = VIEW_W - PAD_L - PAD_R;
-			if (vb < PAD_L || vb > PAD_L + plotW) {
-				tip.style.display = 'none';
-				cursorLine.style.display = 'none';
-				return;
-			}
-			var span = current.span;
-			var ms = span.start + (vb - PAD_L) / plotW * (span.end - span.start);
-			var p = nearest(ms);
-			if (!p)
-				return;
-
-			var when = new Date(p.ms);
-			var lines = [
-				'<b>' + dateKey(when) + ' ' + clock(when) + '</b>',
-				_('室温') + ' ' + p.t.toFixed(2) + ' °C'
-			];
-			if (typeof p.ind === 'number')
-				lines.push(_('回风') + ' ' + p.ind.toFixed(1) + ' °C');
-			if (p.p === true && typeof p.sp === 'number')
-				lines.push(_('设定') + ' ' + p.sp.toFixed(1) + ' °C');
-			if (typeof p.tgt === 'number')
-				lines.push(_('目标') + ' ' + p.tgt.toFixed(1) + ' °C');
-			lines.push(p.p === true ? _('空调运行') : (p.p === false ? _('空调关闭') : _('状态未知')));
-
-			tip.innerHTML = lines.join('<br>');
-			tip.style.display = 'block';
-
-			var cx = p.ms === span.start ? PAD_L :
-				PAD_L + (p.ms - span.start) / (span.end - span.start) * plotW;
-			cursorLine.style.display = 'block';
-			cursorLine.style.left = (cx * rect.width / VIEW_W) + 'px';
-
-			var tipW = tip.offsetWidth;
-			var left = px + 14;
-			if (left + tipW > rect.width)
-				left = px - tipW - 14;
-			tip.style.left = Math.max(0, left) + 'px';
-			tip.style.top = '12px';
-		});
-
-		chartBox.addEventListener('mouseleave', function() {
-			tip.style.display = 'none';
-			cursorLine.style.display = 'none';
-		});
-
-		var note = E('div', { 'class': 'cbi-value-description' }, []);
+		var chartBox = E('div', { id: 'climate-chart', style: 'width:100%' },
+			[ E('p', { style: 'color:#888;margin:8px 0' }, [ _('加载中…') ]) ]);
 		var summary = E('div', { 'class': 'cbi-value-description' }, ['']);
+		var note = E('div', { 'class': 'cbi-value-description' }, []);
 
 		var startInput = E('input', { 'class': 'cbi-input-text', type: 'datetime-local',
 			value: toInput(range.start), style: 'width:200px' });
 		var endInput = E('input', { 'class': 'cbi-input-text', type: 'datetime-local',
 			value: toInput(range.end), style: 'width:200px' });
 
+		function drawChart() {
+			if (!points.length) {
+				chartBox.innerHTML = '<p style="color:#888;margin:8px 0">' +
+					_('这个区间内没有数据。') + '</p>';
+				return;
+			}
 
-		/* Only touch the DOM when the drawing actually changed; replacing the
-		   markup on every poll is what made the page flicker. */
+			var built = buildData(points, range);
+			var marks = powerMarks(points).marks;
+			var bands = powerMarks(points).bands;
+			var spanMs = range.end - range.start;
+			var width = chartBox.clientWidth || 900;
+
+			var opts = {
+				width: width,
+				height: CHART_H,
+				padding: [8, 44, 2, 8],
+				legend: { show: true, live: true },
+				cursor: {
+					drag: { x: false, y: false },
+					y: false,          /* a horizontal crosshair across the whole plot is noise */
+					points: { size: 5 }
+				},
+				scales: {
+					x: { time: true },
+					y: {
+						range: function(u, min, max) {
+							var lo = Math.floor(min), hi = Math.ceil(max);
+							if (hi - lo < 2) { lo -= 1; hi += 1; }
+							return [lo, hi];
+						}
+					}
+				},
+				axes: [
+					{
+						stroke: '#9a9a9a',
+						font: '11px sans-serif',
+						grid: { stroke: '#f0f0f0', width: 1 },
+						ticks: { stroke: '#e6e6e6', width: 1, size: 4 },
+						/* uPlot cannot know how wide our formatted labels are, so the
+						   number of ticks is fixed here instead of auto-detected. */
+						splits: function(u) {
+							var lo = u.scales.x.min, hi = u.scales.x.max;
+							var out = [];
+							for (var i = 0; i <= 4; i++)
+								out.push(lo + (hi - lo) * i / 4);
+							return out;
+						},
+						values: function(u, vals) {
+							return vals.map(function(v) { return tickLabel(v * 1000, spanMs); });
+						}
+					},
+					{
+						size: 50,
+						stroke: '#9a9a9a',
+						font: '11px sans-serif',
+						grid: { stroke: '#f0f0f0', width: 1 },
+						ticks: { stroke: '#e6e6e6', width: 1, size: 4 },
+						splits: function(u) {
+							var lo = u.scales.y.min, hi = u.scales.y.max;
+							var span = hi - lo;
+							var step = span <= 9 ? 1 : (span <= 20 ? 2 : 5);
+							var out = [];
+							for (var v = Math.ceil(lo / step) * step; v <= hi; v += step)
+								out.push(v);
+							return out;
+						},
+						values: function(u, vals) {
+							return vals.map(function(v) { return String(v); });
+						}
+					}
+				],
+				series: [
+					{
+						label: _('时间'),
+						value: function(u, v) {
+							return v == null ? '--' : tickLabel(v * 1000, spanMs);
+						}
+					},
+					{ label: _('远端室温'), stroke: COLOR_TEMP, width: 2, spanGaps: false },
+					{ label: _('空调回风'), stroke: COLOR_INDOOR, width: 1.6, spanGaps: false },
+					{ label: _('目标温度'), stroke: COLOR_TARGET, width: 1, dash: [6, 5], spanGaps: false },
+					{ label: _('空调设定'), stroke: COLOR_SET, width: 1.2, dash: [4, 3], spanGaps: false }
+				],
+				hooks: {
+					ready: [ function() {
+						chartReady = true;
+					} ],
+					/* A drag-zoom only changes uPlot's scale; mirror it back into the
+					   date pickers so the two never disagree. */
+					setScale: [ function(u, key) {
+						if (key !== 'x')
+							return;
+						var lo = u.scales.x.min, hi = u.scales.x.max;
+						if (!isFinite(lo) || !isFinite(hi))
+							return;
+						/* fires on programmatic redraws too; only a real change means
+						   the user dragged the axis */
+						if (Math.abs(lo * 1000 - range.start) < 30000 &&
+						    Math.abs(hi * 1000 - range.end) < 30000)
+							return;
+						live = false;
+						range.start = lo * 1000;
+						range.end = hi * 1000;
+						startInput.value = toInput(range.start);
+						endInput.value = toInput(range.end);
+						summary.textContent = toInput(range.start).replace('T', ' ') + ' — ' +
+							toInput(range.end).replace('T', ' ') + ' · ' +
+							points.length + _(' 个采样点');
+					} ],
+					draw: [ function(u) {
+						/* uPlot paints the canvas in device pixels, so every
+						   coordinate below has to as well. */
+						/* u.bbox and valToPos(..., true) are both device pixels; the
+						   context is not scaled, so line widths and fonts need the
+						   ratio applied by hand. uPlot exposes no u.pxRatio. */
+						var ctx = u.ctx;
+						var px = window.devicePixelRatio || 1;
+						var left = u.bbox.left, top = u.bbox.top;
+						var w = u.bbox.width, h = u.bbox.height;
+						var right = left + w;
+						ctx.save();
+
+						/* shut-down stretches: a veil painted over the series */
+						bands.forEach(function(b) {
+							var x0 = Math.max(left, u.valToPos(b[0] / 1000, 'x', true));
+							var x1 = Math.min(right, u.valToPos(b[1] / 1000, 'x', true));
+							if (!isFinite(x0) || !isFinite(x1) || x1 <= x0)
+								return;
+							ctx.fillStyle = 'rgba(189,189,189,0.72)';
+							ctx.fillRect(x0, top, x1 - x0, h);
+						});
+
+						/* on/off markers: every line first, then every label, so a
+						   neighbouring line cannot cut through a label */
+						var visible = [];
+						marks.forEach(function(m) {
+							var x = u.valToPos(m.ms / 1000, 'x', true);
+							if (!isFinite(x) || x < left || x > right)
+								return;
+							visible.push({ x: x, on: m.on, ms: m.ms });
+							ctx.strokeStyle = m.on ? COLOR_ON : COLOR_OFF;
+							ctx.lineWidth = 3 * px;
+							ctx.beginPath();
+							ctx.moveTo(x, top);
+							ctx.lineTo(x, top + h);
+							ctx.stroke();
+						});
+
+						var lastLabel = -1e9;
+						ctx.font = '600 ' + Math.round(10 * px) + 'px sans-serif';
+						ctx.textAlign = 'center';
+						ctx.textBaseline = 'top';
+						visible.forEach(function(m) {
+							if (Math.abs(m.x - lastLabel) < 34 * px)
+								return;
+							lastLabel = m.x;
+							var color = m.on ? COLOR_ON : COLOR_OFF;
+							var text = clock(new Date(m.ms));
+							var tx = Math.min(Math.max(m.x, left + 16 * px), right - 16 * px);
+							ctx.lineWidth = 3 * px;
+							ctx.strokeStyle = 'rgba(255,255,255,0.92)';
+							ctx.strokeText(text, tx, top + 2 * px);
+							ctx.fillStyle = color;
+							ctx.fillText(text, tx, top + 2 * px);
+						});
+
+						ctx.restore();
+					} ]
+				}
+			};
+
+			if (plot) {
+				plot.destroy();
+				plot = null;
+			}
+			chartReady = false;
+			chartBox.innerHTML = '';
+			plot = new window.uPlot(opts, built.data, chartBox);
+			attachDrag(plot, { start: range.start, end: range.end });
+		}
+
+		/* uPlot's built-in drag did not fire on this page, so the box-select is
+		   implemented directly: drag horizontally to zoom, double-click to go
+		   back to the window that was loaded. */
+		function attachDrag(u, initial) {
+			var over = u.over;
+			if (!over)
+				return;
+			var dpr = window.devicePixelRatio || 1;
+			var startPx = null;
+
+			function offsetPx(e) {
+				var r = over.getBoundingClientRect();
+				return Math.max(0, Math.min(r.width, e.clientX - r.left));
+			}
+
+			over.addEventListener('mousedown', function(e) {
+				if (e.button !== 0)
+					return;
+				startPx = offsetPx(e);
+				e.preventDefault();
+			});
+
+			over.addEventListener('mousemove', function(e) {
+				if (startPx === null)
+					return;
+				var cur = offsetPx(e);
+				u.setSelect({
+					left: Math.min(startPx, cur),
+					top: 0,
+					width: Math.abs(cur - startPx),
+					height: u.bbox.height / dpr
+				}, false);
+			});
+
+			window.addEventListener('mouseup', function(e) {
+				if (startPx === null || !u.over || !u.over.isConnected)
+					return;
+				var cur = offsetPx(e);
+				var a = Math.min(startPx, cur), b = Math.max(startPx, cur);
+				startPx = null;
+				u.setSelect({ left: 0, top: 0, width: 0, height: 0 }, false);
+				if (b - a < 8)
+					return;
+				var t0 = u.posToVal(a, 'x'), t1 = u.posToVal(b, 'x');
+				if (!isFinite(t0) || !isFinite(t1) || (t1 - t0) < 60)
+					return;
+				u.setScale('x', { min: t0, max: t1 });
+			});
+
+			over.addEventListener('dblclick', function() {
+				u.setScale('x', { min: initial.start / 1000, max: initial.end / 1000 });
+			});
+		}
+
 		function draw(showLoading) {
 			if (live) {
 				range.end = Date.now();
@@ -475,22 +508,18 @@ return view.extend({
 			}
 			if (showLoading)
 				chartBox.innerHTML = '<p style="color:#888;margin:8px 0">' + _('加载中…') + '</p>';
-			return loadSeries(range.start, range.end).then(function(points) {
-				current.points = points;
-				current.span = { start: range.start, end: range.end };
-				var svg = chartHtml(points, range);
-				if (svg !== lastSvg) {
-					lastSvg = svg;
-					chartBox.innerHTML = svg;
-					chartBox.appendChild(cursorLine);
-					chartBox.appendChild(tip);
-				}
+
+			return loadSeries(range.start, range.end).then(function(pts) {
+				points = pts;
 				summary.textContent = toInput(range.start).replace('T', ' ') + ' — ' +
 					toInput(range.end).replace('T', ' ') + ' · ' +
 					points.length + _(' 个采样点');
+				return loadUplot();
+			}).then(function() {
+				drawChart();
 			}).catch(function(err) {
 				chartBox.innerHTML = '<p style="color:' + COLOR_OFF + '">' +
-					_('读取历史失败：') + err + '</p>';
+					_('图表加载失败：') + err + '</p>';
 			});
 		}
 
@@ -502,6 +531,11 @@ return view.extend({
 			return draw(true);
 		}
 
+		window.addEventListener('resize', function() {
+			if (plot)
+				plot.setSize({ width: chartBox.clientWidth || 900, height: CHART_H });
+		});
+
 		function presetButton(label, fn) {
 			return E('button', {
 				'class': 'cbi-button',
@@ -512,18 +546,15 @@ return view.extend({
 
 		var controls = E('div', { style: 'display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0 10px' }, [
 			presetButton(_('近 24 小时'), function() {
-				var t = Date.now();
-				live = true; duration = 24 * HOUR;
+				var t = Date.now(); live = true; duration = 24 * HOUR;
 				return setRange(t - duration, t);
 			}),
 			presetButton(_('近 3 天'), function() {
-				var t = Date.now();
-				live = true; duration = 72 * HOUR;
+				var t = Date.now(); live = true; duration = 72 * HOUR;
 				return setRange(t - duration, t);
 			}),
 			presetButton(_('近 7 天'), function() {
-				var t = Date.now();
-				live = true; duration = 168 * HOUR;
+				var t = Date.now(); live = true; duration = 168 * HOUR;
 				return setRange(t - duration, t);
 			}),
 			presetButton(_('本周'), function() {
@@ -608,7 +639,6 @@ return view.extend({
 			return isNaN(v) ? null : v;
 		}
 
-		/* Leave the box alone while it has focus, otherwise overwrite it. */
 		function syncNumber(el, value) {
 			if (document.activeElement === el)
 				return;
@@ -678,7 +708,6 @@ return view.extend({
 				set('cl-adaptive', adaptive.join(' · '));
 
 				if (cf.control) {
-					/* a save must not resurrect numbers the page loaded hours ago */
 					config = cf;
 					fields.enabled.checked = !!cf.control.enabled;
 					fields.paused.checked = !!cf.control.paused;
@@ -728,7 +757,14 @@ return view.extend({
 				E('h3', [ _('历史曲线') ]),
 				controls,
 				summary,
-				legend(),
+				E('div', { 'class': 'cbi-value-description', style: 'margin:2px 0 8px;line-height:1.8' }, [
+					_('灰色底纹＝空调关机时段（曲线会一起变淡） · '),
+					E('span', { style: 'color:' + COLOR_ON + ';font-weight:600' }, [ _('绿色竖线＝开机') ]),
+					' · ',
+					E('span', { style: 'color:' + COLOR_OFF + ';font-weight:600' }, [ _('红色竖线＝关机') ]),
+					' · ',
+					_('在图上拖动可放大时间轴，双击恢复')
+				]),
 				chartBox
 			]),
 

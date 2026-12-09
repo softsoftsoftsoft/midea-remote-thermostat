@@ -35,6 +35,9 @@ chmod +x /etc/init.d/climate
 mkdir -p /www/luci-static/resources/view/climate
 cp "$SRC/luci/www/luci-static/resources/view/climate/overview.js" \
    /www/luci-static/resources/view/climate/
+# vendored chart library (uPlot) and its stylesheet
+mkdir -p /www/luci-static/resources/climate
+cp "$SRC/luci/www/luci-static/resources/climate/"* /www/luci-static/resources/climate/
 cp "$SRC/luci/usr/share/luci/menu.d/luci-app-climate.json" /usr/share/luci/menu.d/
 cp "$SRC/luci/usr/share/rpcd/acl.d/luci-app-climate.json" /usr/share/rpcd/acl.d/
 # rpcd reads acl.d at startup; restarting it drops existing sessions, so the
