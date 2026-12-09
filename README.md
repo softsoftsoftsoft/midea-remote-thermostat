@@ -126,7 +126,7 @@ sleep 60 && cat /tmp/climate_status.json
   "poll_seconds": 60,            // 温度计轮询周期
   "windup_guard": true,          // 满负荷时不再空转下调
   "windup_margin": 1.5,          // 回风温度比设定高多少算满负荷
-  "sensor_max_step": 2.0,       // 单轮读数跳变超过这个值则忽略（手持传感器等）
+  "sensor_max_step": 2.0,      // 单轮读数跳变超过这个值则忽略（手持传感器等）
   "log_retention_days": 30       // 历史保留天数
 }
 ```
@@ -197,8 +197,7 @@ sleep 60 && cat /tmp/climate_status.json
 这个项目会把日志写到 `/opt/climate/logs/`，所以从现在起不会再丢。
 
 **suspended(还剩 N 分钟) 是什么？**
-检测到有人用遥控器或 App 改了设定温度，控制器主动让路
-manual_override_minutes（默认 30 分钟），期间不发任何指令，只记录。
+检测到有人用遥控器或 App 改了设定温度，控制器主动让路 `manual_override_minutes`（默认 30 分钟），期间不发任何指令，只记录。
 倒计时结束自动恢复。这是"不跟人抢"的实现。
 
 **各状态含义一览**
@@ -252,7 +251,8 @@ manual_override_minutes（默认 30 分钟），期间不发任何指令，只�
 ├── tests/test_controller.py  控制器离线测试（假设备，不连空调）
 └── docs/
     ├── 原理.md               协议与设计细节
-    └── 部署.md               一步步的部署记录
+    ├── 部署.md               一步步的部署记录
+    └── preview.png           README 顶部截图
 ```
 
 ## 安全说明
