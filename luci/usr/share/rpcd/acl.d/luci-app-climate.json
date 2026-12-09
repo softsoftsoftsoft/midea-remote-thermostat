@@ -1,0 +1,24 @@
+{
+	"luci-app-climate": {
+		"description": "美的空调远端控温：查看状态、修改设置、读取历史日志",
+		"read": {
+			"ubus": {
+				"file": [ "read", "list" ]
+			},
+			"file": {
+				"/tmp/climate_status.json": [ "read" ],
+				"/tmp/climate_chart.json": [ "read" ],
+				"/opt/climate/config.json": [ "read" ],
+				"/opt/climate/logs/*": [ "read" ]
+			}
+		},
+		"write": {
+			"ubus": {
+				"file": [ "write" ]
+			},
+			"file": {
+				"/opt/climate/config.json": [ "write" ]
+			}
+		}
+	}
+}

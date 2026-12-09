@@ -1,0 +1,23 @@
+# credentials and runtime state -- never commit
+config.json
+device_*.json
+state.json
+PAUSE
+logs/
+*.jsonl
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# stray temp dirs from tests
+tmp*/
+
+# editors / os
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log

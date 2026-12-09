@@ -1,0 +1,47 @@
+{
+  "_comment": "Copy to config.json and fill in. This file holds secrets: never commit config.json.",
+  "midea": {
+    "_comment": "Produced by tools/get_token.py. Values below are fake placeholders.",
+    "device_id": 100000000000000,
+    "name": "living-room-ac",
+    "device_type": 172,
+    "ip": "192.168.1.50",
+    "port": 6444,
+    "protocol": 3,
+    "model": "KFR-00X/XXXX",
+    "subtype": 0,
+    "mac": "00:11:22:33:44:55",
+    "sn": "0000000000000000",
+    "sn8": "00000000",
+    "cloud_name": "美的美居",
+    "token_method": 1,
+    "token": "0000000000000000000000000000",
+    "key": "00000000000000000000000000000000"
+  },
+  "ewelink": {
+    "_comment": "eWeLink account that owns the temperature sensor. Phone must be E.164.",
+    "phone": "+8613800000000",
+    "password": "your-ewelink-password",
+    "deviceid": "1000000000"
+  },
+  "control": {
+    "enabled": false,
+    "mode": "cool",
+    "target_temperature": 26.0,
+    "hysteresis": 0.5,
+    "min_interval_seconds": 300,
+    "setpoint_min": 18.0,
+    "setpoint_max": 30.0,
+    "auto_step": true,
+    "step_max": 1.0,
+    "step_min": 0.5,
+    "setpoint_step": 0.5,
+    "swing_target": 1.0,
+    "swing_window_minutes": 180,
+    "manual_override_minutes": 30,
+    "poll_seconds": 60,
+    "windup_guard": true,
+    "windup_margin": 1.5,
+  "sensor_max_step": 2.0
+  }
+}
